@@ -64,16 +64,20 @@
   //
   //   width, height  share of the screen the layout may use
   //   margin         maze around the clock, in stripes
-  //   shape          'square': 1:1, the time in one grid row
+  //   shape          'square': 1:1
   //                  'clock':  as tight as the clock allows
   //                  'screen': the screen's proportions
-  // Except for the square, the time follows the orientation: hours beside
-  // minutes in landscape, hours above minutes in portrait.
+  //   row            the time in one straight grid row. Without it, it follows
+  //                  the orientation: hours beside minutes in landscape,
+  //                  hours above minutes in portrait
+  //   only           the one angle that has this layout
   const LAYOUTS = {
     small:      { width: 0.45, height: 0.45, margin: 6,   shape: 'clock' },
     big:        { width: 0.92, height: 0.92, margin: 3.5, shape: 'screen' },
-    square:     { width: 1,    height: 0.75, margin: 6,   shape: 'square' },
+    square:     { width: 1,    height: 0.75, margin: 6,   shape: 'square', row: true },
     fullscreen: { width: 1,    height: 1,    margin: 14,  shape: 'screen' },
+    'fullscreen-large': { width: 1, height: 1, margin: 4,  shape: 'screen', row: true, only: 45 },
+    'fullscreen-small': { width: 1, height: 1, margin: 26, shape: 'screen', row: true, only: 45 },
   };
 
   // How the grid lies on screen. Screen lengths are counted in steps, the
@@ -93,10 +97,10 @@
   };
 
   // All layouts at 45°, then all at 90°
-  const VARIATIONS = [
-    ...Object.keys(LAYOUTS).map(layout => ({ name: layout, layout, angle: 45 })),
-    ...Object.keys(LAYOUTS).map(layout => ({ name: layout + '-90', layout, angle: 90 })),
-  ];
+  const variationsAt = (angle, suffix) => Object.keys(LAYOUTS)
+    .filter(layout => (LAYOUTS[layout].only ?? angle) === angle)
+    .map(layout => ({ name: layout + suffix, layout, angle }));
+  const VARIATIONS = [...variationsAt(45, ''), ...variationsAt(90, '-90')];
   const DEFAULT_VARIATION = VARIATIONS.find(v => v.name === 'square');
   const DOUBLE_CLICK_MS = 280;
 
@@ -128,7 +132,7 @@
   // moves down, so the minutes are shifted to line up with the hours.
   const ARRANGE = {
     45: {
-      square: row,
+      row,
       landscape(hh, mm) {
         const w = pairWidth(hh);
         return [...placePair(hh, 0, 0), placeColon(w, w), ...placePair(mm, w + 1, w + 1)];
@@ -136,7 +140,7 @@
       portrait: (hh, mm) => stack(hh, mm, TALL + 1),
     },
     90: {
-      square: row,
+      row,
       landscape: row,
       portrait: (hh, mm) => stack(hh, mm, 0),
     },
@@ -165,26 +169,31 @@
   // steps. Sized for the widest time, so the stripes stay the same from minute
   // to minute. The window cuts through the maze.
   function fitTurned(layout, arrange, parts) {
-    const { margin, shape, height } = layout, angle = ANGLES[45];
+    const { margin, shape } = layout, angle = ANGLES[45];
     const widest = outline(arrange('00', '00'), angle), room = roomFor(layout);
     const border = Math.round(margin * angle.stripe);
     let halfX = widest.width / 2 + border, halfY = widest.height / 2 + border;
     if (shape === 'square') halfX = halfY = Math.max(halfX, halfY);
-    const step = Math.min(room.x / halfX, room.y / halfY);
-
-    if (shape === 'screen') {
-      const round = height === 1 ? Math.ceil : Math.floor;
-      halfX = round(room.x / step);
-      halfY = round(room.y / step);
-    }
-
-    // The window's corners fall on pixel corners, for clean cuts, only if
-    // halfX + halfY is odd. A square can't be, so it moves by one step.
-    // Fullscreen grows, to leave no gap at the screen's edge.
+    let step = Math.min(room.x / halfX, room.y / halfY);
     let { u, v } = outline(parts, angle);
-    if ((halfX + halfY) % 2 === 0) {
-      if (shape === 'square') u--;
-      else halfY += height === 1 ? 1 : -1;
+
+    // Every edge runs through pixel corners, so all stripes are cut at 45°.
+    // The window's own corners are pixel corners if halfX + halfY is odd.
+    if (shape === 'screen') {
+      // Fill the width, and take the widest stripes whose corners also meet
+      // the top and bottom edge to within a pixel, or else come closest
+      const fewest = Math.ceil(room.x / step - 1e-6);
+      let best = { miss: Infinity };
+      for (let x = fewest; x <= fewest * 1.33 && best.miss > 1; x++) {
+        const size = room.x / x, exact = room.y / size, odd = (x + 1) % 2;
+        const y = 2 * Math.round((exact - odd) / 2) + odd;
+        const miss = Math.abs(y - exact) * size;
+        if (miss < best.miss) best = { miss, size, x, y };
+      }
+      ({ size: step, x: halfX, y: halfY } = best);
+    } else if ((halfX + halfY) % 2 === 0) {
+      // A square's sum is always even, so it moves by one step instead
+      if (shape === 'square') u--; else halfY--;
     }
     return { step, halfX, halfY, u, v };
   }
@@ -242,7 +251,7 @@
   function draw() {
     const layout = LAYOUTS[current.layout], angle = ANGLES[current.angle];
     const orientation = innerWidth >= innerHeight ? 'landscape' : 'portrait';
-    const arrange = ARRANGE[current.angle][layout.shape === 'square' ? 'square' : orientation];
+    const arrange = ARRANGE[current.angle][layout.row ? 'row' : orientation];
     const now = new Date();
     const [hh, mm] = [now.getHours(), now.getMinutes()].map(v => String(v).padStart(2, '0'));
     const parts = arrange(hh, mm);
