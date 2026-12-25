@@ -158,26 +158,83 @@
     return { width: u1 - u0, height: v1 - v0, u: (u0 + u1) / 2, v: (v0 + v1) / 2 };
   }
 
-  // Step length in CSS pixels, and half the window's size in steps. Sized for
-  // the widest time, so the stripes stay the same from minute to minute.
-  function fit({ width, height, margin, shape }, angle, arrange) {
-    const clock = outline(arrange('00', '00'), angle);
-    const room = { x: innerWidth * width / 2, y: innerHeight * height / 2 };
+  // Half the space a layout may use, in CSS pixels
+  const roomFor = ({ width, height }) => ({ x: innerWidth * width / 2, y: innerHeight * height / 2 });
+
+  // 45°: step length in CSS pixels, half the window's size and its middle in
+  // steps. Sized for the widest time, so the stripes stay the same from minute
+  // to minute. The window cuts through the maze.
+  function fitTurned(layout, arrange, parts) {
+    const { margin, shape, height } = layout, angle = ANGLES[45];
+    const widest = outline(arrange('00', '00'), angle), room = roomFor(layout);
     const border = Math.round(margin * angle.stripe);
-    let halfX = clock.width / 2 + border, halfY = clock.height / 2 + border;
+    let halfX = widest.width / 2 + border, halfY = widest.height / 2 + border;
     if (shape === 'square') halfX = halfY = Math.max(halfX, halfY);
+    const step = Math.min(room.x / halfX, room.y / halfY);
 
-    let step = Math.min(room.x / halfX, room.y / halfY);
-    // upright stripes are only sharp at whole device pixels
-    if (!angle.rotate) step = Math.max(1, Math.floor(step * devicePixelRatio)) / devicePixelRatio;
-
-    // whole steps more or less, so the edges stay on pixel corners
     if (shape === 'screen') {
       const round = height === 1 ? Math.ceil : Math.floor;
-      halfX += round(room.x / step - halfX);
-      halfY += round(room.y / step - halfY);
+      halfX = round(room.x / step);
+      halfY = round(room.y / step);
     }
-    return { step, halfX, halfY };
+
+    // The window's corners fall on pixel corners, for clean cuts, only if
+    // halfX + halfY is odd. A square can't be, so it moves by one step.
+    // Fullscreen grows, to leave no gap at the screen's edge.
+    let { u, v } = outline(parts, angle);
+    if ((halfX + halfY) % 2 === 0) {
+      if (shape === 'square') u--;
+      else halfY += height === 1 ? 1 : -1;
+    }
+    return { step, halfX, halfY, u, v };
+  }
+
+  // 90°: the same, but the window holds whole cells and the maze is closed by
+  // a full wall at its edge. `area` is the window in cells.
+  function fitUpright(layout, arrange, parts) {
+    const { margin, shape } = layout, room = roomFor(layout);
+    const cellsOf = parts => {
+      const { width, height } = outline(parts, ANGLES[90]);
+      return { cols: (width - 1) / 4, rows: (height - 1) / 4 };
+    };
+    const widest = cellsOf(arrange('00', '00')), clock = cellsOf(parts);
+    const border = Math.max(1, Math.round(margin / 4));
+    let cols = widest.cols + 2 * border, rows = widest.rows + 2 * border;
+    if (shape === 'square') cols = rows = Math.max(cols, rows);
+
+    // Stripes are only sharp at whole device pixels
+    const largest = Math.min(room.x / (4 * cols + 1), room.y / (4 * rows + 1)) * 2;
+    let pixels = Math.max(1, Math.floor(largest * devicePixelRatio));
+
+    // Add cells in pairs, to stay centred. Of the slightly thinner stripes,
+    // take the ones that leave the least black around the maze.
+    if (shape === 'screen') {
+      const fill = (count, half, step) =>
+        count + 2 * Math.max(0, Math.floor(((2 * half / step - 1) / 4 - count) / 2));
+      let best = { gap: Infinity };
+      for (let px = pixels; px >= Math.max(1, pixels * 0.75); px--) {
+        const step = px / devicePixelRatio;
+        const c = fill(cols, room.x, step), r = fill(rows, room.y, step);
+        const gap = Math.max(room.x - (4 * c + 1) * step / 2, room.y - (4 * r + 1) * step / 2);
+        if (gap < best.gap) best = { gap, px, c, r };
+      }
+      ({ px: pixels, c: cols, r: rows } = best);
+    }
+
+    // A time with a "1" can be an odd number of cells narrower: drop a column
+    // to keep it centred. The square stays square, half a cell off.
+    if (shape !== 'square') cols -= (cols - clock.cols) % 2;
+
+    const area = {
+      x: Math.min(...parts.map(p => p.x)) - Math.floor((cols - clock.cols) / 2),
+      y: Math.min(...parts.map(p => p.y)) - Math.floor((rows - clock.rows) / 2),
+      cols, rows,
+    };
+    const halfX = 2 * cols + 0.5, halfY = 2 * rows + 0.5;
+    return {
+      step: pixels / devicePixelRatio, halfX, halfY,
+      u: 4 * area.x + halfX, v: 4 * area.y + halfY, area,
+    };
   }
 
   // ---- Drawing ----
@@ -186,27 +243,18 @@
     const layout = LAYOUTS[current.layout], angle = ANGLES[current.angle];
     const orientation = innerWidth >= innerHeight ? 'landscape' : 'portrait';
     const arrange = ARRANGE[current.angle][layout.shape === 'square' ? 'square' : orientation];
-    let { step, halfX, halfY } = fit(layout, angle, arrange);
-
     const now = new Date();
     const [hh, mm] = [now.getHours(), now.getMinutes()].map(v => String(v).padStart(2, '0'));
     const parts = arrange(hh, mm);
-    let { u, v } = outline(parts, angle);
+    const fit = current.angle === 45 ? fitTurned : fitUpright;
+    const { step, halfX, halfY, u, v, area } = fit(layout, arrange, parts);
 
-    // At 45° the window's corners fall on pixel corners, for clean cuts, only
-    // if halfX + halfY is odd. A square can't be, so it moves by one step.
-    // Fullscreen grows, to leave no gap at the screen's edge.
-    if (angle.rotate && (halfX + halfY) % 2 === 0) {
-      if (layout.shape === 'square') u--;
-      else halfY += layout.height === 1 ? 1 : -1;
-    }
-
-    // Grid big enough to cover the window at any angle, clock in its middle
+    // Grid big enough to cover the window at any angle, window in its middle
     const n = Math.ceil(2 * Math.hypot(halfX, halfY) / angle.stripe / 4) + 3;
     const P = 4 * n + 1;
     const [midX, midY] = angle.toGrid(u, v);
     const left = Math.round((P / 2 - midX) / 4), top = Math.round((P / 2 - midY) / 4);
-    for (const p of parts) { p.x += left; p.y += top; }
+    for (const p of area ? [...parts, area] : parts) { p.x += left; p.y += top; }
 
     const stripe = step * angle.stripe;
     const dx = (P / 2 - 4 * left - midX) * stripe, dy = (P / 2 - 4 * top - midY) * stripe;
@@ -215,7 +263,7 @@
 
     mazeEl.style.width = mazeEl.style.height = P * stripe + 'px';
     mazeEl.style.transform = `${position} rotate(${angle.rotate}deg) translate(${dx}px, ${dy}px)`;
-    mazeEl.innerHTML = svg(P, buildMaze(n, parts));
+    mazeEl.innerHTML = svg(P, buildMaze(n, parts, area));
     windowEl.style.width = 2 * halfX * step + 'px';
     windowEl.style.height = 2 * halfY * step + 'px';
     windowEl.style.transform = position;
@@ -224,9 +272,12 @@
   // How far to move an edge to land on a whole device pixel
   const snap = edge => Math.round(edge * devicePixelRatio) / devicePixelRatio - edge;
 
-  // Seal every character's block, grow the maze around them, add the digits
-  function buildMaze(n, parts) {
-    const blocked = new Uint8Array(n * n);
+  // Seal every character's block, grow the maze around them, add the digits.
+  // With an `area`, the maze stays inside it.
+  function buildMaze(n, parts, area) {
+    const blocked = area
+      ? Maze.block(n, area.x, area.y, area.cols, area.rows).map(inside => 1 - inside)
+      : new Uint8Array(n * n);
     for (const p of parts) Maze.block(n, p.x, p.y, p.w, TALL).forEach((on, i) => { if (on) blocked[i] = 1; });
     const tree = Maze.tree(n, 0.5, blocked);
     const lines = [];
