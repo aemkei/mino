@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mino</title>
+<style>
+  :root {
+    --ink: #000;        /* walls */
+    --outside: #000;    /* everything outside the window */
+    --paper: #fff;      /* the path */
+    --digit: #000;      /* the digits' segment lines */
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--outside);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;   /* no double-tap zoom */
+  }
+  /* The maze is larger than the screen. The stage clips it, otherwise phones
+     widen the page to fit it. */
+  .stage {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+  /* Only what is inside the window shows: its huge shadow paints everything
+     around it. */
+  .window {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    box-shadow: 0 0 0 100vmax var(--outside);
+    pointer-events: none;
+  }
+  .maze {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    background: var(--paper);
+  }
+  /* All walls are one SVG path, so the turned edges are antialiased evenly
+     with no seams between pieces: walls and paths come out equally wide. */
+  .maze svg { display: block; width: 100%; height: 100%; }
+  .maze .walls { fill: var(--ink); }
+  .maze .digits { fill: var(--digit); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="maze" id="maze"></div>
+  <div class="window" id="window"></div>
+</div>
+
+<script src="maze.js"></script>
+<script>
+  // Click: next variation. Double click: browser fullscreen on / off.
+  // The variation is kept in the URL: mino.html#big (45°), #big-90 (90°)
+  //
+  //   width, height  share of the screen the layout may use
+  //   margin         maze around the clock, in stripes
+  //   shape          'square': 1:1, the time in one grid row
+  //                  'clock':  as tight as the clock allows
+  //                  'screen': the screen's proportions
+  // Except for the square, the time follows the orientation: hours beside
+  // minutes in landscape, hours above minutes in portrait.
+  const LAYOUTS = {
+    small:      { width: 0.45, height: 0.45, margin: 6,   shape: 'clock' },
+    big:        { width: 0.92, height: 0.92, margin: 3.5, shape: 'screen' },
+    square:     { width: 1,    height: 0.75, margin: 6,   shape: 'square' },
+    fullscreen: { width: 1,    height: 1,    margin: 14,  shape: 'screen' },
+  };
+
+  // How the grid lies on screen. Screen lengths are counted in steps, the
+  // spacing of the pixels' corners: a stripe is √2 steps wide when turned,
+  // 1 step when upright. toScreen: grid pixel to steps right and down.
+  const ANGLES = {
+    45: {
+      stripe: Math.SQRT2, rotate: -45,
+      toScreen: (x, y) => [x + y, y - x],
+      toGrid: (u, v) => [(u - v) / 2, (u + v) / 2],
+    },
+    90: {
+      stripe: 1, rotate: 0,
+      toScreen: (x, y) => [x, y],
+      toGrid: (u, v) => [u, v],
+    },
+  };
+
+  // All layouts at 45°, then all at 90°
+  const VARIATIONS = [
+    ...Object.keys(LAYOUTS).map(layout => ({ name: layout, layout, angle: 45 })),
+    ...Object.keys(LAYOUTS).map(layout => ({ name: layout + '-90', layout, angle: 90 })),
+  ];
+  const DEFAULT_VARIATION = VARIATIONS.find(v => v.name === 'square');
+  const DOUBLE_CLICK_MS = 280;
+
+  const mazeEl = document.getElementById('maze');
+  const windowEl = document.getElementById('window');
+
+  // ---- Arrangements: where each character goes, in maze cells ----
+
+  const TALL = 3;   // every character is 3 cells tall
+  const pairWidth = pair => Maze.width(+pair[0]) + Maze.width(+pair[1]);
+  const placePair = (pair, x, y) => [
+    { char: pair[0], x, y, w: Maze.width(+pair[0]) },
+    { char: pair[1], x: x + Maze.width(+pair[0]), y, w: Maze.width(+pair[1]) },
+  ];
+  const placeColon = (x, y) => ({ char: ':', x, y, w: 1 });
+
+  // one grid row: level at 90°, diagonally up the screen at 45°
+  const row = (hh, mm) => {
+    const w = pairWidth(hh);
+    return [...placePair(hh, 0, 0), placeColon(w, 0), ...placePair(mm, w + 1, 0)];
+  };
+  // Hours above minutes, one free row between them
+  const stack = (hh, mm, shift) => {
+    const x = Math.floor((pairWidth(hh) - pairWidth(mm)) / 2) - shift;
+    return [...placePair(hh, 0, 0), ...placePair(mm, x, TALL + 1)];
+  };
+
+  // Turned by 45°, (+1, +1) in the grid moves right on screen and (-1, +1)
+  // moves down, so the minutes are shifted to line up with the hours.
+  const ARRANGE = {
+    45: {
+      square: row,
+      landscape(hh, mm) {
+        const w = pairWidth(hh);
+        return [...placePair(hh, 0, 0), placeColon(w, w), ...placePair(mm, w + 1, w + 1)];
+      },
+      portrait: (hh, mm) => stack(hh, mm, TALL + 1),
+    },
+    90: {
+      square: row,
+      landscape: row,
+      portrait: (hh, mm) => stack(hh, mm, 0),
+    },
+  };
+
+  // ---- Screen geometry, in steps ----
+
+  // Size and middle of the characters' outline. A cell is 4 pixels, and the
+  // last one's border adds 1.
+  function outline(parts, { toScreen }) {
+    const corners = parts.flatMap(p => {
+      const x0 = 4 * p.x, x1 = 4 * (p.x + p.w) + 1;
+      const y0 = 4 * p.y, y1 = 4 * (p.y + TALL) + 1;
+      return [toScreen(x0, y0), toScreen(x1, y0), toScreen(x0, y1), toScreen(x1, y1)];
+    });
+    const us = corners.map(c => c[0]), vs = corners.map(c => c[1]);
+    const u0 = Math.min(...us), u1 = Math.max(...us);
+    const v0 = Math.min(...vs), v1 = Math.max(...vs);
+    return { width: u1 - u0, height: v1 - v0, u: (u0 + u1) / 2, v: (v0 + v1) / 2 };
+  }
+
+  // Step length in CSS pixels, and half the window's size in steps. Sized for
+  // the widest time, so the stripes stay the same from minute to minute.
+  function fit({ width, height, margin, shape }, angle, arrange) {
+    const clock = outline(arrange('00', '00'), angle);
+    const room = { x: innerWidth * width / 2, y: innerHeight * height / 2 };
+    const border = Math.round(margin * angle.stripe);
+    let halfX = clock.width / 2 + border, halfY = clock.height / 2 + border;
+    if (shape === 'square') halfX = halfY = Math.max(halfX, halfY);
+
+    let step = Math.min(room.x / halfX, room.y / halfY);
+    // upright stripes are only sharp at whole device pixels
+    if (!angle.rotate) step = Math.max(1, Math.floor(step * devicePixelRatio)) / devicePixelRatio;
+
+    // whole steps more or less, so the edges stay on pixel corners
+    if (shape === 'screen') {
+      const round = height === 1 ? Math.ceil : Math.floor;
+      halfX += round(room.x / step - halfX);
+      halfY += round(room.y / step - halfY);
+    }
+    return { step, halfX, halfY };
+  }
+
+  // ---- Drawing ----
+
+  function draw() {
+    const layout = LAYOUTS[current.layout], angle = ANGLES[current.angle];
+    const orientation = innerWidth >= innerHeight ? 'landscape' : 'portrait';
+    const arrange = ARRANGE[current.angle][layout.shape === 'square' ? 'square' : orientation];
+    let { step, halfX, halfY } = fit(layout, angle, arrange);
+
+    const now = new Date();
+    const [hh, mm] = [now.getHours(), now.getMinutes()].map(v => String(v).padStart(2, '0'));
+    const parts = arrange(hh, mm);
+    let { u, v } = outline(parts, angle);
+
+    // At 45° the window's corners fall on pixel corners, for clean cuts, only
+    // if halfX + halfY is odd. A square can't be, so it moves by one step.
+    // Fullscreen grows, to leave no gap at the screen's edge.
+    if (angle.rotate && (halfX + halfY) % 2 === 0) {
+      if (layout.shape === 'square') u--;
+      else halfY += layout.height === 1 ? 1 : -1;
+    }
+
+    // Grid big enough to cover the window at any angle, clock in its middle
+    const n = Math.ceil(2 * Math.hypot(halfX, halfY) / angle.stripe / 4) + 3;
+    const P = 4 * n + 1;
+    const [midX, midY] = angle.toGrid(u, v);
+    const left = Math.round((P / 2 - midX) / 4), top = Math.round((P / 2 - midY) / 4);
+    for (const p of parts) { p.x += left; p.y += top; }
+
+    const stripe = step * angle.stripe;
+    const dx = (P / 2 - 4 * left - midX) * stripe, dy = (P / 2 - 4 * top - midY) * stripe;
+    const position = `translate(${snap(innerWidth / 2 - halfX * step)}px, ` +
+      `${snap(innerHeight / 2 - halfY * step)}px) translate(-50%, -50%)`;
+
+    mazeEl.style.width = mazeEl.style.height = P * stripe + 'px';
+    mazeEl.style.transform = `${position} rotate(${angle.rotate}deg) translate(${dx}px, ${dy}px)`;
+    mazeEl.innerHTML = svg(P, buildMaze(n, parts));
+    windowEl.style.width = 2 * halfX * step + 'px';
+    windowEl.style.height = 2 * halfY * step + 'px';
+    windowEl.style.transform = position;
+  }
+
+  // How far to move an edge to land on a whole device pixel
+  const snap = edge => Math.round(edge * devicePixelRatio) / devicePixelRatio - edge;
+
+  // Seal every character's block, grow the maze around them, add the digits
+  function buildMaze(n, parts) {
+    const blocked = new Uint8Array(n * n);
+    for (const p of parts) Maze.block(n, p.x, p.y, p.w, TALL).forEach((on, i) => { if (on) blocked[i] = 1; });
+    const tree = Maze.tree(n, 0.5, blocked);
+    const lines = [];
+    for (const p of parts) {
+      // colon: a wall from the maze above runs into the top cell, so only
+      // the two lower dots stand alone
+      if (p.char === ':') tree.down[(p.y - 1) * n + p.x] = 1;
+      else lines.push(...Maze.digit(tree, p.x, p.y, +p.char));
+    }
+    return Maze.pixels(tree, lines).px;
+  }
+
+  // Walls as one path of horizontal runs, and the digit segments as a second
+  // path on top, so their colour can differ
+  function svg(P, px) {
+    const runs = keep => {
+      let d = '';
+      for (let y = 0; y < P; y++)
+        for (let x = 0; x < P; x++) {
+          if (!keep(px[y * P + x])) continue;
+          const s = x;
+          while (x + 1 < P && keep(px[y * P + x + 1])) x++;
+          d += `M${s} ${y}h${x - s + 1}v1h${s - x - 1}z`;
+        }
+      return d;
+    };
+    return `<svg viewBox="0 0 ${P} ${P}">` +
+      `<path class="walls" d="${runs(v => v !== 0)}"/>` +
+      `<path class="digits" d="${runs(v => v === 2)}"/></svg>`;
+  }
+
+  // ---- Controls ----
+
+  const variationFromUrl = () =>
+    VARIATIONS.find(v => v.name === location.hash.slice(1)) ?? DEFAULT_VARIATION;
+  let current = variationFromUrl();
+
+  function nextVariation() {
+    current = VARIATIONS[(VARIATIONS.indexOf(current) + 1) % VARIATIONS.length];
+    location.replace('#' + current.name);
+    draw();
+  }
+
+  function toggleFullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+
+  // A single click waits briefly, in case a second one follows
+  let clickTimer = null;
+  addEventListener('click', () => {
+    if (clickTimer) {
+      clearTimeout(clickTimer);
+      clickTimer = null;
+      toggleFullscreen();
+    } else {
+      clickTimer = setTimeout(() => { clickTimer = null; nextVariation(); }, DOUBLE_CLICK_MS);
+    }
+  });
+
+  addEventListener('hashchange', () => {
+    if (variationFromUrl() === current) return;
+    current = variationFromUrl();
+    draw();
+  });
+
+  // Turning the device and entering fullscreen both resize the page
+  let resizeTimer;
+  addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(draw, 150);
+  });
+
+  // redraw right after each full minute
+  function tick() {
+    draw();
+    setTimeout(tick, 60000 - (Date.now() % 60000) + 5);
+  }
+  tick();
+</script>
+</body>
+</html>
