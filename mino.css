@@ -37,6 +37,9 @@ main {
   display: block;
   overflow: hidden;
   cursor: pointer;
+  touch-action: manipulation;   /* double tap without zoom */
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #walls { fill: var(--ink); }
@@ -114,3 +117,14 @@ button {
   form { width: 100%; max-width: 600px; }
   #custom { font-size: 16px; }   /* no zoom on focus on phones */
 }
+
+.stage.full {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  background: var(--paper);
+}
+
+body:has(.full) { overflow: hidden; }

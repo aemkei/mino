@@ -15,13 +15,12 @@ const OPTIONS = {
     '10:57': '10:57', '20:48': '20:48', '00:00': '00:00',
   },
   animation: {
-    none: 'None', flicker: 'Flicker', together: 'All together',
-    center: 'From center', sides: 'From sides', random: 'Random',
+    none: 'None', center: 'From center', scattered: 'Center + random', random: 'Random',
   },
-  speed: { fast: 'Fast', slow: 'Slow', superslow: 'Super slow' },
+  speed: { fast: 'Fast', brisk: 'Brisk', medium: 'Medium', relaxed: 'Relaxed', slow: 'Slow' },
 };
 
-const SECONDS = { fast: 1, slow: 5, superslow: 20 };
+const SECONDS = { fast: 1, brisk: 1.5, medium: 2.5, relaxed: 3.5, slow: 5 };
 
 // Half the frame's shorter side, in steps (see below). The widest time
 // needs 25, so larger numbers mean smaller digits.
@@ -34,7 +33,7 @@ const parseTime = text =>
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings = {
   frame: '600x600', size: 'l', time: 'now',
-  animation: calm ? 'none' : 'center', speed: 'fast',
+  animation: calm ? 'none' : 'scattered', speed: 'slow',
 };
 
 const $ = id => document.getElementById(id);
@@ -58,17 +57,29 @@ function writeUrl() {
 // turned pixels' corners. Pixel corner (x, y) lands at x + y steps to the
 // right and y - x steps down. The frame is a whole number of steps wide and
 // high, so its edges and corners always cut exactly through pixel corners.
+// Few screens are, so in fullscreen the nearest whole numbers are stretched
+// to fit, by too little to see.
 
 const TALL = 3;   // digits are 3 cells high, a cell is 4 pixels
-const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+
+const isFull = () => $('stage').classList.contains('full');
+
+const frameSize = () => (isFull()
+  ? [$('stage').clientWidth, $('stage').clientHeight]
+  : settings.frame.split('x').map(Number));
 
 function layout() {
-  const [width, height] = settings.frame.split('x').map(Number);
-  const unit = gcd(width, height), across = width / unit, down = height / unit;
-  const k = Math.round(HALF[settings.size] / Math.min(across, down));
-  const halfX = across * k, halfY = down * k;
+  const [width, height] = frameSize(), shorter = Math.min(width, height);
+  const [halfX, halfY] = [0, -1, 1]
+    .map(offset => {
+      const scale = (HALF[settings.size] + offset) / shorter;
+      const halves = [width * scale, height * scale].map(Math.round);
+      return { halves, stretch: Math.abs(Math.log(halves[0] / halves[1] * height / width)) };
+    })
+    .reduce((best, next) => (next.stretch < best.stretch ? next : best)).halves;
   return {
-    across, down, unit, halfX, halfY,
+    key: `${width} ${height} ${settings.size}`,
+    width, height, halfX, halfY,
     // cells needed to cover the turned frame
     n: Math.ceil(Math.hypot(halfX, halfY) * Math.SQRT2 / 4) + 3,
     // Pixel corners are on the frame's corners if the sum is odd. If not,
@@ -77,12 +88,12 @@ function layout() {
   };
 }
 
-// The frame in CSS pixels, scaled down in whole units to fit small screens
-function resize({ across, down, unit, halfX, halfY }) {
-  const fitting = Math.min(unit, Math.floor($('stage').clientWidth / across));
+// The frame in CSS pixels, scaled down to fit small screens
+function resize({ width, height, halfX, halfY }) {
+  const scale = Math.min(1, $('stage').clientWidth / width);
   const frame = $('frame');
-  frame.setAttribute('width', across * fitting);
-  frame.setAttribute('height', down * fitting);
+  frame.setAttribute('width', Math.round(width * scale));
+  frame.setAttribute('height', Math.round(height * scale));
   frame.setAttribute('viewBox', `${-halfX} ${-halfY} ${2 * halfX} ${2 * halfY}`);
 
   // centring can leave it on half a pixel, which would blur its edges
@@ -94,10 +105,20 @@ function resize({ across, down, unit, halfX, halfY }) {
 
 // ---- Maze ----
 
+const formatTime = (hours, minutes) =>
+  [hours, minutes].map(v => String(v).padStart(2, '0')).join(':');
+
 function timeToShow() {
   if (settings.time !== 'now') return settings.time;
   const now = new Date();
-  return [now.getHours(), now.getMinutes()].map(v => String(v).padStart(2, '0')).join(':');
+  return formatTime(now.getHours(), now.getMinutes());
+}
+
+// Any time but the one on screen
+function randomTime() {
+  const minute = Math.floor(Math.random() * 1440);
+  const time = formatTime(Math.floor(minute / 60), minute % 60);
+  return time === timeToShow() ? randomTime() : time;
 }
 
 // A new maze around the time. Returns each wall's direction (0 horizontal,
@@ -192,23 +213,19 @@ const clamp = t => Math.min(1, Math.max(0, t));
 
 // When a wall starts to turn: 0 first, 1 last. (u, v) is its place in the
 // frame, from -1 to 1.
+const fromCenter = ({ u, v }) => clamp(Math.hypot(u, v) / Math.SQRT2);
 const DELAY = {
-  together: () => 0,
-  center: ({ u, v }) => clamp(Math.hypot(u, v) / Math.SQRT2),
-  sides: ({ u, v }) => 1 - clamp(Math.max(Math.abs(u), Math.abs(v))),
+  center: fromCenter,
+  scattered: wall => 0.6 * fromCenter(wall) + 0.4 * Math.random(),
   random: () => Math.random(),
-  flicker: () => Math.random(),
 };
-const TURN = 0.3;            // share of the time that one wall takes
-const FLICKER_MS = 60;       // time between flips
-const FLICKER_SHARE = 0.12;  // walls that flip each time
+const TURN = 0.3;   // share of the time that one wall takes
 
 let running = 0;
 
 function animate(target) {
   const { animation, speed } = settings;
   const duration = SECONDS[speed] * 1000;
-  const turn = animation === 'together' ? 1 : TURN;
   const from = view.middle;
 
   const moves = view.walls.map(wall => {
@@ -217,26 +234,16 @@ function animate(target) {
     const way = Math.random() < 0.5 ? 1 : -1;
     let end = way > 0 ? Math.ceil(start) : Math.floor(start);
     if (Math.abs(end % 2) !== goal) end += way;
-    return { id: wall.id, start, end, goal, delay: DELAY[animation](wall) };
+    return { id: wall.id, start, end, delay: DELAY[animation](wall) };
   });
 
-  let began = null, flipped = -1;
+  let began = null;
   const frame = now => {
     began ??= now;
     const t = clamp((now - began) / duration);
 
-    if (animation === 'flicker') {
-      const flip = Math.floor((now - began) / FLICKER_MS);
-      for (const { id, goal, delay } of moves) {
-        if (t >= delay) view.directions[id] = goal;
-        else if (flip !== flipped && Math.random() < FLICKER_SHARE)
-          view.directions[id] = Math.round(Math.abs(view.directions[id]) + 1) % 2;
-      }
-      flipped = flip;
-    } else {
-      for (const { id, start, end, delay } of moves)
-        view.directions[id] = start + (end - start) * ease(clamp((t - delay * (1 - turn)) / turn));
-    }
+    for (const { id, start, end, delay } of moves)
+      view.directions[id] = start + (end - start) * ease(clamp((t - delay * (1 - TURN)) / TURN));
     // a narrower time has another middle: glide there
     view.middle = from.map((value, i) => value + (target.middle[i] - value) * ease(t));
 
@@ -253,10 +260,9 @@ function show() {
   cancelAnimationFrame(running);
   const space = layout();
   const target = createMaze(space, timeToShow());
-  const key = `${settings.frame} ${settings.size}`;
 
-  if (view?.key === key && settings.animation !== 'none') return animate(target);
-  view = { key, ...target, ...prepare(space, target.middle) };
+  if (view?.key === space.key && settings.animation !== 'none') return animate(target);
+  view = { key: space.key, ...target, ...prepare(space, target.middle) };
   resize(space);
   paint();
 }
@@ -279,6 +285,8 @@ function buildSettings() {
 
 function choose(name, value) {
   settings[name] = value;
+  // another time shows what the animation looks like
+  if (name === 'animation' || name === 'speed') settings.time = randomTime();
   syncSettings();
   writeUrl();
   show();
@@ -292,6 +300,38 @@ function syncSettings() {
   // leave the field alone while someone types in it
   if (document.activeElement !== $('custom')) $('custom').value = own ? settings.time : '';
   $('frame').setAttribute('aria-label', `Maze that shows ${settings.time === 'now' ? 'the current time' : settings.time}`);
+}
+
+// Another window size only needs a new maze if it changes the layout
+function refit() {
+  const space = layout();
+  if (space.key === view.key) resize(space);
+  else show();
+}
+
+// A click waits a moment, as it may be the first half of a double click
+const DOUBLE_CLICK_MS = 250;
+let waiting = 0;
+
+function clickFrame({ detail }) {
+  clearTimeout(waiting);
+  if (detail === 1) waiting = setTimeout(() => choose('time', randomTime()), DOUBLE_CLICK_MS);
+}
+
+function setFull(full) {
+  $('stage').classList.toggle('full', full);
+  refit();
+}
+
+// Browsers without fullscreen, such as on iPhones, fill the window instead
+async function toggleFullscreen() {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  if (isFull()) return setFull(false);
+  try {
+    await $('stage').requestFullscreen();
+  } catch {
+    setFull(true);
+  }
 }
 
 // redraw right after each full minute
@@ -313,6 +353,8 @@ $('custom').addEventListener('input', event => {
 });
 $('custom').addEventListener('blur', syncSettings);
 $('again').addEventListener('click', show);
-$('frame').addEventListener('click', show);
-addEventListener('resize', () => resize(layout()));
+$('frame').addEventListener('click', clickFrame);
+$('frame').addEventListener('dblclick', toggleFullscreen);
+document.addEventListener('fullscreenchange', () => setFull(Boolean(document.fullscreenElement)));
+addEventListener('resize', refit);
 addEventListener('hashchange', () => { readUrl(); syncSettings(); show(); });
