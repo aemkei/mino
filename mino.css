@@ -44,9 +44,9 @@ main {
 
 #frame path { fill: var(--ink); }
 
-/* Pressed: only the clock, battery and seconds */
-#frame.pressed { background: var(--ink); }
-#frame.pressed #walls, #frame:not(.pressed) #time { display: none; }
+/* Pressed: the clock stays above the cover. The small text is clipped to the
+   cover, so it appears as the maze goes. */
+#frame:not(.pressed) #time { display: none; }
 #frame :is(#edge, #battery, #seconds) { fill: var(--paper); }
 
 /* ---- Settings ---- */
@@ -130,6 +130,18 @@ button {
   width: 100%;
   height: 100%;
   background: var(--paper);
+  overflow: hidden;
+}
+
+/* Phones have fractions of pixels at the edges: fill them, and let the maze
+   reach a little further */
+.stage.full #frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  translate: none !important;
 }
 
 body:has(.full) { overflow: hidden; }

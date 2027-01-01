@@ -10,8 +10,9 @@
 <main>
   <div class="stage" id="stage">
     <svg id="frame" role="img" preserveAspectRatio="none">
-      <path id="walls"/>
-      <g id="time"><path id="edge"/><path id="clock"/><path id="battery"/><path id="seconds"/></g>
+      <clipPath id="covered"><use href="#cover"/></clipPath>
+      <g id="maze"><path id="walls"/><path id="cover"/></g>
+      <g id="time"><path id="edge"/><path id="clock"/><g clip-path="url(#covered)"><path id="battery"/><path id="seconds"/></g></g>
     </svg>
   </div>
 

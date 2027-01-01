@@ -14,7 +14,7 @@ const OPTIONS = {
   },
   size: { xs: 'XS', s: 'S', m: 'M', l: 'L', xl: 'XL' },
   time: {
-    now: 'Now', '11:11': '11:11', '12:34': '12:34', '01:23': '01:23',
+    now: 'Now', random: 'Random', '11:11': '11:11', '12:34': '12:34', '01:23': '01:23',
     '10:57': '10:57', '20:48': '20:48', '00:00': '00:00',
   },
   animation: {
@@ -112,6 +112,7 @@ const formatTime = (hours, minutes) =>
   [hours, minutes].map(v => String(v).padStart(2, '0')).join(':');
 
 function timeToShow() {
+  if (settings.time === 'random') return picked;
   if (settings.time !== 'now') return settings.time;
   const now = new Date();
   return formatTime(now.getHours(), now.getMinutes());
@@ -123,6 +124,9 @@ function randomTime() {
   const time = formatTime(Math.floor(minute / 60), minute % 60);
   return time === timeToShow() ? randomTime() : time;
 }
+
+// What "random" shows, until it is chosen again
+let picked = randomTime();
 
 // A digit's lines, as Maze.digit returns them, as [x, y, width, height] in
 // pixels. The grid is n cells wide, a cell is `size` pixels.
@@ -183,7 +187,10 @@ const wallPath = (x, y, vertical) =>
 // What is on screen: the layout, every wall's direction, the middle pixel
 let view = null;
 
-// The walls that can be seen, and the fixed points, for a layout
+// Size in pixels of the tiles that cover the maze: 1, 2 or 4 (a whole cell)
+const TILE = 2;
+
+// The walls and tiles that can be seen, and the fixed points, for a layout
 function prepare(space, middle) {
   const { n, halfX, halfY } = space;
   const place = (x, y) => {
@@ -195,11 +202,18 @@ function prepare(space, middle) {
     return Math.abs(u) < halfX + 8 && Math.abs(v) < halfY + 8;
   };
 
-  const walls = [];
+  const walls = [], tiles = [];
   let points = '';
   for (let b = 0; b < n; b++)
     for (let a = 0; a < n; a++) {
       const i = b * n + a, x = 4 * a, y = 4 * b;
+      for (let ty = y; ty < y + 4; ty += TILE)
+        for (let tx = x; tx < x + 4; tx += TILE) {
+          const center = [tx + TILE / 2, ty + TILE / 2];
+          if (!visible(...center)) continue;
+          const [u, v] = place(...center);
+          tiles.push({ x: tx, y: ty, u: u / halfX, v: v / halfY, covered: false });
+        }
       for (const [px, py] of [[x, y], [x + 2, y + 2]])
         if (visible(px, py)) points += pointPath(px, py);
       for (const [id, px, py] of [[i, x + 4, y + 2], [n * n + i, x + 2, y + 4]]) {
@@ -208,7 +222,7 @@ function prepare(space, middle) {
         walls.push({ id, x: px, y: py, u: u / halfX, v: v / halfY });
       }
     }
-  return { walls, points };
+  return { walls, points, tiles };
 }
 
 // One path for everything, so there are no seams between the pieces
@@ -225,7 +239,7 @@ function paint() {
     d += `M${corner(-1.5, -0.5)}L${corner(1.5, -0.5)}L${corner(1.5, 0.5)}L${corner(-1.5, 0.5)}z`;
   }
   $('walls').setAttribute('d', d);
-  $('walls').setAttribute('transform', centred(view.middle));
+  $('maze').setAttribute('transform', centred(view.middle));
 }
 
 // Turns pixels by -45° and puts one of them in the middle of the frame
@@ -338,6 +352,39 @@ function animate(target) {
   running = requestAnimationFrame(frame);
 }
 
+// ---- Cover ----
+// Hides the maze in black, one tile after the other: from the sides to the
+// center, and back again from the center.
+
+const COVER_MS = 250, UNCOVER_MS = 100;
+const COVER_RANDOM = 0.45;   // how ragged the edge is, from 0 to 1
+
+let covering = 0;
+
+const paintCover = () => $('cover').setAttribute('d', view.tiles
+  .filter(tile => tile.covered).map(({ x, y }) => rectPath([x, y, TILE, TILE])).join(''));
+
+function cover(on) {
+  cancelAnimationFrame(covering);
+  const { classList } = $('frame'), { tiles } = view;
+  const duration = calm ? 0 : on ? COVER_MS : UNCOVER_MS;
+  for (const tile of tiles) {
+    const order = (1 - COVER_RANDOM) * fromCenter(tile) + COVER_RANDOM * Math.random();
+    tile.turn = on ? 1 - order : order;
+  }
+  if (on) classList.add('pressed');
+
+  const began = performance.now();
+  const frame = now => {
+    const t = duration ? clamp((now - began) / duration) : 1;
+    for (const tile of tiles) if (t >= tile.turn) tile.covered = on;
+    paintCover();
+    if (t < 1) covering = requestAnimationFrame(frame);
+    else if (!on) classList.remove('pressed');
+  };
+  covering = requestAnimationFrame(frame);
+}
+
 // Show the current time in a new maze. A new layout has other walls, so it
 // appears at once.
 function show() {
@@ -347,9 +394,12 @@ function show() {
   paintClock(target);
 
   if (view?.key === space.key && settings.animation !== 'none') return animate(target);
+  cancelAnimationFrame(covering);
+  $('frame').classList.remove('pressed');
   view = { key: space.key, ...target, ...prepare(space, target.middle) };
   resize(space);
   paint();
+  paintCover();
 }
 
 // ---- Controls ----
@@ -369,9 +419,8 @@ function buildSettings() {
 }
 
 function choose(name, value) {
+  if (value === 'random' && name === 'time') picked = randomTime();
   settings[name] = value;
-  // another time shows what the animation looks like
-  if (name === 'animation' || name === 'speed') settings.time = randomTime();
   syncSettings();
   writeUrl();
   show();
@@ -384,7 +433,7 @@ function syncSettings() {
   $('custom').classList.toggle('active', own);
   // leave the field alone while someone types in it
   if (document.activeElement !== $('custom')) $('custom').value = own ? settings.time : '';
-  $('frame').setAttribute('aria-label', `Maze that shows ${settings.time === 'now' ? 'the current time' : settings.time}`);
+  $('frame').setAttribute('aria-label', `Maze that shows ${{ now: 'the current time', random: 'a random time' }[settings.time] ?? settings.time}`);
 }
 
 // Another window size only needs a new maze if it changes the layout
@@ -395,34 +444,26 @@ function refit() {
 }
 
 // The maze is hidden while the frame is pressed
-let pressedAt = 0, secondsTimer = 0;
+let pressed = false, secondsTimer = 0;
 
-function press({ button, timeStamp }) {
+function press({ button }) {
   if (button !== 0) return;
-  pressedAt = timeStamp;
-  $('frame').classList.add('pressed');
+  pressed = true;
   tickSeconds();
+  cover(true);
 }
 
 function release() {
+  if (!pressed) return;
+  pressed = false;
   clearTimeout(secondsTimer);
-  $('frame').classList.remove('pressed');
+  cover(false);
 }
 
 function tickSeconds() {
   clearTimeout(secondsTimer);
   paintSmall();
   secondsTimer = setTimeout(tickSeconds, 1000 - (Date.now() % 1000) + 5);
-}
-
-// A click waits a moment, as it may be the first half of a double click.
-// Holding longer than that only looks at the time and changes nothing.
-const DOUBLE_CLICK_MS = 250;
-let waiting = 0;
-
-function clickFrame({ detail, timeStamp }) {
-  clearTimeout(waiting);
-  if (detail === 1 && timeStamp - pressedAt < DOUBLE_CLICK_MS) waiting = setTimeout(() => choose('time', randomTime()), DOUBLE_CLICK_MS);
 }
 
 function setFull(full) {
@@ -464,7 +505,6 @@ $('again').addEventListener('click', show);
 $('frame').addEventListener('pointerdown', press);
 addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
-$('frame').addEventListener('click', clickFrame);
 $('frame').addEventListener('dblclick', toggleFullscreen);
 document.addEventListener('fullscreenchange', () => setFull(Boolean(document.fullscreenElement)));
 addEventListener('resize', refit);
