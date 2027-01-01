@@ -1,0 +1,116 @@
+:root {
+  --ink: #000;
+  --paper: #fff;
+  --quiet: #767676;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+main {
+  display: flex;
+  gap: 56px;
+  align-items: center;
+  min-height: 100vh;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+/* Keeps its size when the frame changes, so the settings stay in place */
+.stage {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 600px;
+  height: 600px;
+}
+
+#frame {
+  display: block;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+#walls { fill: var(--ink); }
+
+/* ---- Settings ---- */
+
+form { width: 250px; }
+
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 24px;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+label {
+  position: relative;
+  padding: 3px 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+label:hover { border-color: #ccc; }
+label:has(:checked) { border-color: var(--ink); }
+
+label input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+label:has(:focus-visible), button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+#custom {
+  width: 52px;
+  padding: 3px 0;
+  border: 0;
+  border-bottom: 2px solid #ddd;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+#custom:focus, #custom.active { outline: 0; border-color: var(--ink); }
+
+button {
+  padding: 8px 14px;
+  border: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 940px) {
+  main { flex-direction: column; gap: 32px; width: auto; min-height: 0; }
+  .stage { width: 100%; height: auto; }
+  form { width: 100%; max-width: 600px; }
+  #custom { font-size: 16px; }   /* no zoom on focus on phones */
+}

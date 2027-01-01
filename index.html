@@ -4,237 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mino</title>
-<style>
-  :root {
-    --ink: #000;        /* walls */
-    --outside: #000;    /* everything outside the window */
-    --paper: #fff;      /* the path */
-    --digit: #000;      /* the digits' segment lines */
-  }
-  html, body {
-    margin: 0;
-    height: 100%;
-    overflow: hidden;
-    background: var(--outside);
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-tap-highlight-color: transparent;
-    touch-action: manipulation;   /* no double-tap zoom */
-  }
-  /* The maze is larger than the screen. The stage clips it, otherwise phones
-     widen the page to fit it. */
-  .stage {
-    position: fixed;
-    inset: 0;
-    overflow: hidden;
-  }
-  /* Only what is inside the window shows: its huge shadow paints everything
-     around it. */
-  .window {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    box-shadow: 0 0 0 100vmax var(--outside);
-    pointer-events: none;
-  }
-  .maze {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    background: var(--paper);
-  }
-  /* All walls are one SVG path, so the turned edges are antialiased evenly
-     with no seams between pieces: walls and paths come out equally wide. */
-  .maze svg { display: block; width: 100%; height: 100%; }
-  .maze .walls { fill: var(--ink); }
-  .maze .digits { fill: var(--digit); }
-</style>
+<link rel="stylesheet" href="mino.css">
 </head>
 <body>
-<div class="stage">
-  <div class="maze" id="maze"></div>
-  <div class="window" id="window"></div>
-</div>
+<main>
+  <div class="stage" id="stage">
+    <svg id="frame" role="img"><path id="walls"/></svg>
+  </div>
+
+  <form id="settings">
+    <fieldset data-setting="frame"><legend>Frame</legend></fieldset>
+    <fieldset data-setting="size"><legend>Size</legend></fieldset>
+    <fieldset data-setting="time">
+      <legend>Time</legend>
+      <input id="custom" type="text" placeholder="hh:mm" maxlength="5" autocomplete="off" aria-label="Your own time">
+    </fieldset>
+    <fieldset data-setting="animation"><legend>Animation</legend></fieldset>
+    <fieldset data-setting="speed"><legend>Speed</legend></fieldset>
+    <button id="again" type="button">New maze</button>
+  </form>
+</main>
 
 <script src="maze.js"></script>
-<script>
-  // Click: next layout. Double click: browser fullscreen on / off.
-  // The layout is kept in the URL: mino.html#size-1
-  //
-  // Lengths on screen are counted in steps of stripe width / √2, the spacing
-  // of the turned pixels' corners. `border` is the maze around the clock on
-  // the tightest side, in steps: more border makes smaller digits.
-  const LAYOUTS = {
-    square:   { border: 8, square: true },
-    'size-1': { border: 6 },
-    'size-2': { border: 10 },
-    'size-3': { border: 14 },
-    'size-4': { border: 19 },
-    'size-5': { border: 25 },
-  };
-  const NAMES = Object.keys(LAYOUTS);
-  const DEFAULT_LAYOUT = 'square';
-  const SQUARE_MAX_HEIGHT = 0.75;   // of the screen's height
-  const DOUBLE_CLICK_MS = 280;
-
-  // The time stands in one grid row, in cells of 4 pixels. Turned by -45°, a
-  // row of w cells is 4 · (w + TALL) + 2 steps wide and just as high.
-  const TALL = 3;
-  const WIDEST = 9;   // "00:00"
-  const CLOCK_HALF = 2 * (WIDEST + TALL) + 1;
-
-  const mazeEl = document.getElementById('maze');
-  const windowEl = document.getElementById('window');
-
-  // Step length in CSS pixels, and half the window's size in steps. Whole
-  // numbers put the edges on pixel corners, so all stripes are cut at 45°.
-  // Sized for the widest time, so the stripes stay the same all day.
-  function fit({ border, square }) {
-    const half = CLOCK_HALF + border;
-    if (square) {
-      const side = Math.min(innerWidth, innerHeight * SQUARE_MAX_HEIGHT);
-      return { step: side / 2 / half, halfX: half, halfY: half };
-    }
-
-    // Fill the longer side exactly. Of all step lengths close to the wanted
-    // one, take the one that fits the shorter side best.
-    const long = Math.max(innerWidth, innerHeight) / 2;
-    const short = Math.min(innerWidth, innerHeight) / 2;
-    const wanted = long * half / short;
-    let best = { miss: Infinity };
-    for (let count = Math.ceil(wanted * 0.965); count <= wanted * 1.035; count++) {
-      const step = long / count, across = Math.round(short / step);
-      const miss = Math.abs(across * step - short);
-      if (miss < best.miss) best = { miss, step, count, across };
-    }
-    const { step, count, across } = best;
-    return innerWidth >= innerHeight
-      ? { step, halfX: count, halfY: across }
-      : { step, halfX: across, halfY: count };
-  }
-
-  // ---- Drawing ----
-
-  function draw() {
-    const layout = LAYOUTS[current];
-    const { step, halfX, halfY } = fit(layout);
-
-    const now = new Date();
-    const time = [now.getHours(), now.getMinutes()].map(v => String(v).padStart(2, '0')).join(':');
-    const widths = [...time].map(char => (char === ':' ? 1 : Maze.width(+char)));
-    const clockWidth = widths.reduce((a, b) => a + b);
-
-    // Grid big enough to cover the turned window, clock in its middle
-    const n = Math.ceil(Math.hypot(halfX, halfY) * Math.SQRT2 / 4) + 3;
-    const P = 4 * n + 1;
-    const left = Math.round((n - clockWidth) / 2), top = Math.round((n - TALL) / 2);
-    let x = left;
-    const parts = [...time].map((char, i) => {
-      const part = { char, x, y: top, w: widths[i] };
-      x += widths[i];
-      return part;
-    });
-
-    // Move the clock's middle to the screen's middle. The square moves by half
-    // a pixel, which puts its corners on pixel corners too.
-    const nudge = layout.square ? 0 : 0.5;
-    const stripe = step * Math.SQRT2;
-    const dx = (P / 2 - (4 * left + 2 * clockWidth + nudge)) * stripe;
-    const dy = (P / 2 - (4 * top + 2 * TALL + nudge)) * stripe;
-
-    mazeEl.style.width = mazeEl.style.height = P * stripe + 'px';
-    mazeEl.style.transform = `translate(-50%, -50%) rotate(-45deg) translate(${dx}px, ${dy}px)`;
-    mazeEl.innerHTML = svg(P, buildMaze(n, parts));
-    windowEl.style.width = 2 * halfX * step + 'px';
-    windowEl.style.height = 2 * halfY * step + 'px';
-  }
-
-  // Seal every character's block, grow the maze around them, add the digits
-  function buildMaze(n, parts) {
-    const blocked = new Uint8Array(n * n);
-    for (const p of parts) Maze.block(n, p.x, p.y, p.w, TALL).forEach((on, i) => { if (on) blocked[i] = 1; });
-    const tree = Maze.tree(n, 0.5, blocked);
-    const lines = [];
-    for (const p of parts) {
-      // colon: a wall from the maze above runs into the top cell, so only
-      // the two lower dots stand alone
-      if (p.char === ':') tree.down[(p.y - 1) * n + p.x] = 1;
-      else lines.push(...Maze.digit(tree, p.x, p.y, +p.char));
-    }
-    return Maze.pixels(tree, lines).px;
-  }
-
-  // Walls as one path of horizontal runs, and the digit segments as a second
-  // path on top, so their colour can differ
-  function svg(P, px) {
-    const runs = keep => {
-      let d = '';
-      for (let y = 0; y < P; y++)
-        for (let x = 0; x < P; x++) {
-          if (!keep(px[y * P + x])) continue;
-          const s = x;
-          while (x + 1 < P && keep(px[y * P + x + 1])) x++;
-          d += `M${s} ${y}h${x - s + 1}v1h${s - x - 1}z`;
-        }
-      return d;
-    };
-    return `<svg viewBox="0 0 ${P} ${P}">` +
-      `<path class="walls" d="${runs(v => v !== 0)}"/>` +
-      `<path class="digits" d="${runs(v => v === 2)}"/></svg>`;
-  }
-
-  // ---- Controls ----
-
-  const layoutFromUrl = () => {
-    const name = location.hash.slice(1);
-    return NAMES.includes(name) ? name : DEFAULT_LAYOUT;
-  };
-  let current = layoutFromUrl();
-
-  function nextLayout() {
-    current = NAMES[(NAMES.indexOf(current) + 1) % NAMES.length];
-    location.replace('#' + current);
-    draw();
-  }
-
-  function toggleFullscreen() {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else document.documentElement.requestFullscreen?.().catch(() => {});
-  }
-
-  // A single click waits briefly, in case a second one follows
-  let clickTimer = null;
-  addEventListener('click', () => {
-    if (clickTimer) {
-      clearTimeout(clickTimer);
-      clickTimer = null;
-      toggleFullscreen();
-    } else {
-      clickTimer = setTimeout(() => { clickTimer = null; nextLayout(); }, DOUBLE_CLICK_MS);
-    }
-  });
-
-  addEventListener('hashchange', () => {
-    if (layoutFromUrl() === current) return;
-    current = layoutFromUrl();
-    draw();
-  });
-
-  // Turning the device and entering fullscreen both resize the page
-  let resizeTimer;
-  addEventListener('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(draw, 150);
-  });
-
-  // redraw right after each full minute
-  function tick() {
-    draw();
-    setTimeout(tick, 60000 - (Date.now() % 60000) + 5);
-  }
-  tick();
-</script>
+<script src="mino.js"></script>
 </body>
 </html>
