@@ -23,8 +23,8 @@ const OPTIONS = {
   speed: { fast: 'Fast', brisk: 'Brisk', medium: 'Medium', relaxed: 'Relaxed', slow: 'Slow' },
   // how the maze goes while it is pressed
   press: {
-    none: 'None', blocks: 'Blocks', dust: 'Dust', shrink: 'Shrink',
-    contour: 'Contour', unwind: 'Unwind', sweep: 'Sweep',
+    none: 'None', blocks: 'Blocks', dust: 'Dust', sweep: 'Sweep',
+    unwind: 'Unwind', unwindcenter: 'Unwind to center',
   },
 };
 
@@ -378,35 +378,66 @@ const ORDER = {
 
   dust: () => () => Math.random(),
 
-  // the lines get shorter towards the center
-  shrink: () => ({ distance }) => distance,
-
-  // the same towards the digits
-  contour: () => ({ x, y }) => Math.min(...clock.lines.map(([left, top, width, height]) =>
-    Math.hypot(Math.max(left - x, 0, x - left - width + 1), Math.max(top - y, 0, y - top - height + 1)))),
-
-  // the lines are pulled in along their own way to the digits
-  unwind: () => {
-    const lengths = pathLengths(), side = 4 * view.n;
-    // some ways are very long: ranks let the same number of pixels go at any time
-    const seen = view.tiles.map(({ x, y }) => lengths.get(y * side + x)).filter(Number.isFinite);
-    const rank = new Map(seen.sort((a, b) => a - b).map((length, i) => [length, i]));
-    const rankAt = (x, y) => rank.get(lengths.get(y * side + x)) ?? 0;
-    // black pixels go with the white ones next to them
-    return ({ x, y }) => rankAt(x, y) ||
-      Math.max(rankAt(x - 1, y), rankAt(x + 1, y), rankAt(x, y - 1), rankAt(x, y + 1));
-  },
+  // every line is pulled in along its own way, to the digits or to the center
+  unwind: () => alongLines(({ x, y }) => isNextToDigit(x, y)),
+  unwindcenter: () => alongLines(() => false),
 
   // along the time, from its start to its end
   sweep: () => ({ x }) => -x,
 };
 
-// How far each white pixel is from the digits if you follow the white path.
-// Each digit has a closed ring around it, so this starts at the lines next to
-// the rings.
-const NEXT = 3;   // pixels from a digit to those lines
+// Each digit has a closed ring around it, so the lines of the maze end next to
+// the rings, this many pixels from a digit.
+const NEXT = 3;
 
-function pathLengths() {
+const isNextToDigit = (x, y) => clock.lines.some(([left, top, width, height]) =>
+  x >= left - NEXT && x < left + width + NEXT && y >= top - NEXT && y < top + height + NEXT);
+
+// Orders the pixels of each white line by how far they are from its anchor if
+// you follow the line, as a share of its length: so all lines start and end at
+// the same time. A line without an anchor gets one where it is closest to the
+// center. Islands, whose anchor isn't next to a digit, are gone earlier, the
+// outermost first.
+const ISLAND_NEAR = 0.4, ISLAND_FAR = 0.85;   // share of the time they save
+
+function alongLines(isAnchor) {
+  const side = 4 * view.n, black = blackPixels();
+  const white = view.tiles
+    .filter(({ x, y, u, v }) => !black[y * side + x] && Math.max(Math.abs(u), Math.abs(v)) < 1.05)
+    .sort((a, b) => a.distance - b.distance);
+  const open = new Set(white.map(({ x, y }) => y * side + x));
+  const farthest = white.at(-1).distance;
+  const order = new Map();
+
+  function follow(anchors) {
+    if (!anchors.length) return;
+    const queue = anchors.map(({ x, y }) => ({ i: y * side + x, length: 0, line: null }));
+    for (const { i } of queue) open.delete(i);
+    for (const pixel of queue)
+      for (const i of [pixel.i - 1, pixel.i + 1, pixel.i - side, pixel.i + side]) {
+        if (!open.delete(i)) continue;
+        // each way out of an anchor is a line of its own
+        const line = pixel.line ?? { length: 0 };
+        line.length = pixel.length + 1;
+        queue.push({ i, length: line.length, line });
+      }
+
+    const island = !isNextToDigit(anchors[0].x, anchors[0].y);
+    const saved = island
+      ? ISLAND_NEAR + (ISLAND_FAR - ISLAND_NEAR) * anchors[0].distance / farthest : 0;
+    for (const { i, length, line } of queue)
+      order.set(i, saved + (1 - saved) * (line ? length / line.length : 0));
+  }
+  follow(white.filter(isAnchor));
+  for (const tile of white) if (open.has(tile.y * side + tile.x)) follow([tile]);
+
+  const orderAt = (x, y) => order.get(y * side + x) ?? 0;
+  // black pixels go with the white ones next to them
+  return ({ x, y }) => orderAt(x, y) ||
+    Math.max(orderAt(x - 1, y), orderAt(x + 1, y), orderAt(x, y - 1), orderAt(x, y + 1));
+}
+
+function blackPixels() {
   const { n, directions } = view, side = 4 * n;
   const black = new Uint8Array(side * side);
   const fill = (x, y) => { if (x < side && y < side) black[y * side + x] = 1; };
@@ -419,20 +450,7 @@ function pathLengths() {
       for (const k of [-1, 0, 1]) vertical ? fill(wx, wy + k) : fill(wx + k, wy);
     }
   }
-
-  const lengths = new Map(), queue = [];
-  const visit = (x, y, length) => {
-    const i = y * side + x;
-    if (x < 0 || y < 0 || x >= side || y >= side || black[i] || lengths.has(i)) return;
-    lengths.set(i, length);
-    queue.push([x, y, length]);
-  };
-  for (const [left, top, width, height] of clock.lines)
-    for (let y = top - NEXT; y < top + height + NEXT; y++)
-      for (let x = left - NEXT; x < left + width + NEXT; x++) visit(x, y, 0);
-  for (const [x, y, length] of queue)
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) visit(x + dx, y + dy, length + 1);
-  return lengths;
+  return black;
 }
 
 let covering = 0;
