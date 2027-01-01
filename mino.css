@@ -42,7 +42,12 @@ main {
   -webkit-tap-highlight-color: transparent;
 }
 
-#walls { fill: var(--ink); }
+#frame path { fill: var(--ink); }
+
+/* Pressed: only the clock, battery and seconds */
+#frame.pressed { background: var(--ink); }
+#frame.pressed #walls, #frame:not(.pressed) #time { display: none; }
+#frame :is(#edge, #battery, #seconds) { fill: var(--paper); }
 
 /* ---- Settings ---- */
 

@@ -8,7 +8,10 @@
 // ---- Settings ----
 
 const OPTIONS = {
-  frame: { '600x600': '600 × 600', '400x600': '400 × 600', '600x400': '600 × 400' },
+  frame: {
+    '400x300': '400 × 300', '600x600': '600 × 600',
+    '400x600': '400 × 600', '600x400': '600 × 400',
+  },
   size: { xs: 'XS', s: 'S', m: 'M', l: 'L', xl: 'XL' },
   time: {
     now: 'Now', '11:11': '11:11', '12:34': '12:34', '01:23': '01:23',
@@ -32,7 +35,7 @@ const parseTime = text =>
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings = {
-  frame: '600x600', size: 'l', time: 'now',
+  frame: '400x300', size: 'xl', time: 'now',
   animation: calm ? 'none' : 'scattered', speed: 'slow',
 };
 
@@ -121,8 +124,16 @@ function randomTime() {
   return time === timeToShow() ? randomTime() : time;
 }
 
+// A digit's lines, as Maze.digit returns them, as [x, y, width, height] in
+// pixels. The grid is n cells wide, a cell is `size` pixels.
+const digitLines = (lines, n, size) => lines.map(([direction, i]) => {
+  const x = size * (i % n) + size / 2, y = size * Math.floor(i / n) + size / 2;
+  return direction === 'right' ? [x, y, size + 1, 1] : [x, y, 1, size + 1];
+});
+
 // A new maze around the time. Returns each wall's direction (0 horizontal,
-// 1 vertical) and the pixel that belongs in the middle of the frame.
+// 1 vertical), the lines of the clock alone, and the pixel that belongs in the middle of
+// the frame.
 function createMaze({ n, nudge }, time) {
   const widths = [...time].map(char => (char === ':' ? 1 : Maze.width(+char)));
   const clockWidth = widths.reduce((a, b) => a + b);
@@ -137,10 +148,13 @@ function createMaze({ n, nudge }, time) {
 
   // seal the clock, grow the maze around it, then add the digits
   const tree = Maze.tree(n, 0.5, Maze.block(n, left, top, clockWidth, TALL));
+  const lines = [];
   for (const part of parts) {
     // colon: a wall from above runs into the top cell, which leaves two dots
-    if (part.char === ':') tree.down[(top - 1) * n + part.x] = 1;
-    else Maze.digit(tree, part.x, top, +part.char);
+    if (part.char === ':') {
+      tree.down[(top - 1) * n + part.x] = 1;
+      for (const row of [1, 2]) lines.push([4 * part.x + 2, 4 * (top + row) + 2, 1, 1]);
+    } else lines.push(...digitLines(Maze.digit(tree, part.x, top, +part.char), n, 4));
   }
 
   const directions = new Float32Array(2 * n * n);
@@ -150,11 +164,21 @@ function createMaze({ n, nudge }, time) {
   }
   return {
     directions,
+    clock: {
+      lines,
+      left: 4 * left + 1, right: 4 * (left + clockWidth),
+      top: 4 * top + 1, bottom: 4 * (top + TALL),
+    },
     middle: [4 * left + 2 * clockWidth + nudge, 4 * top + 2 * TALL + nudge],
   };
 }
 
 // ---- Drawing ----
+
+// A fixed point, and a wall at rest, which reaches over the points at both ends
+const pointPath = (x, y) => `M${x} ${y}h1v1h-1z`;
+const wallPath = (x, y, vertical) =>
+  (vertical ? `M${x} ${y - 2}h1v5h-1z` : `M${x - 2} ${y}h5v1h-5z`);
 
 // What is on screen: the layout, every wall's direction, the middle pixel
 let view = null;
@@ -177,7 +201,7 @@ function prepare(space, middle) {
     for (let a = 0; a < n; a++) {
       const i = b * n + a, x = 4 * a, y = 4 * b;
       for (const [px, py] of [[x, y], [x + 2, y + 2]])
-        if (visible(px, py)) points += `M${px} ${py}h1v1h-1z`;
+        if (visible(px, py)) points += pointPath(px, py);
       for (const [id, px, py] of [[i, x + 4, y + 2], [n * n + i, x + 2, y + 4]]) {
         if (!visible(px, py)) continue;
         const [u, v] = place(px, py);
@@ -193,17 +217,77 @@ function paint() {
   for (const { id, x, y } of view.walls) {
     const direction = view.directions[id];
     if (direction % 1 === 0) {
-      // at rest: reaches over the points at both ends
-      d += direction % 2 ? `M${x} ${y - 2}h1v5h-1z` : `M${x - 2} ${y}h5v1h-5z`;
+      d += wallPath(x, y, direction % 2);
       continue;
     }
     const angle = direction * Math.PI / 2, c = Math.cos(angle), s = Math.sin(angle);
     const corner = (p, q) => `${(x + 0.5 + p * c - q * s).toFixed(3)} ${(y + 0.5 + p * s + q * c).toFixed(3)}`;
     d += `M${corner(-1.5, -0.5)}L${corner(1.5, -0.5)}L${corner(1.5, 0.5)}L${corner(-1.5, 0.5)}z`;
   }
-  const [x, y] = view.middle;
   $('walls').setAttribute('d', d);
-  $('walls').setAttribute('transform', `matrix(1 -1 1 1 ${-x - y} ${x - y})`);
+  $('walls').setAttribute('transform', centred(view.middle));
+}
+
+// Turns pixels by -45° and puts one of them in the middle of the frame
+const centred = ([x, y]) => `matrix(1 -1 1 1 ${-x - y} ${x - y})`;
+
+// ---- Time without the maze ----
+
+const GAP = 3;              // pixels between the clock and the small text
+const SMALL = 5;            // height of the small text in pixels
+let battery = 87;           // an example, for browsers that don't tell
+
+const rectPath = ([x, y, width, height]) => `M${x} ${y}h${width}v${height}h${-width}z`;
+
+const PERCENT = ['#...#', '...#.', '..#..', '.#...', '#...#'];
+
+// Small characters with lines as thick as the clock's, but half as long
+function smallChar(char) {
+  if (char === '%')
+    return PERCENT.flatMap((row, y) => [...row].flatMap((dot, x) => (dot === '#' ? [[x, y, 1, 1]] : [])));
+  const n = 2, tree = { n, right: new Uint8Array(8), down: new Uint8Array(8) };
+  return digitLines(Maze.digit(tree, 0, 0, +char), n, 2).map(([x, y, ...size]) => [x - 1, y - 1, ...size]);
+}
+
+function smallText(text) {
+  let path = '', x = 0;
+  for (const char of text) {
+    if (char === '%') x++;   // a little more space before the sign
+    for (const [left, ...rest] of smallChar(char)) path += rectPath([x + left, ...rest]);
+    x += (char === '%' ? PERCENT[0].length : 2 * Maze.width(+char) - 1) + 1;
+  }
+  return { path, width: x - 1 };
+}
+
+// The time on screen without the maze: each line with a white edge around it
+let clock = null;
+
+function paintClock(target) {
+  clock = target.clock;
+  $('time').setAttribute('transform', centred(target.middle));
+  $('clock').setAttribute('d', clock.lines.map(rectPath).join(''));
+  $('edge').setAttribute('d', clock.lines
+    .map(([x, y, width, height]) => rectPath([x - 1, y - 1, width + 2, height + 2])).join(''));
+}
+
+// The battery above the clock's left end, the seconds below its right end
+function paintSmall() {
+  const place = (id, path, x, y) => {
+    $(id).setAttribute('d', path);
+    $(id).setAttribute('transform', `translate(${x} ${y})`);
+  };
+  const level = smallText(`${battery}%`);
+  place('battery', level.path, clock.left, clock.top - GAP - SMALL);
+  const seconds = smallText(String(new Date().getSeconds()).padStart(2, '0'));
+  place('seconds', seconds.path, clock.right - seconds.width, clock.bottom + GAP);
+}
+
+async function watchBattery() {
+  const source = await navigator.getBattery?.();
+  if (!source) return;
+  const read = () => { battery = Math.round(source.level * 100); };
+  source.addEventListener('levelchange', read);
+  read();
 }
 
 // ---- Animation ----
@@ -260,6 +344,7 @@ function show() {
   cancelAnimationFrame(running);
   const space = layout();
   const target = createMaze(space, timeToShow());
+  paintClock(target);
 
   if (view?.key === space.key && settings.animation !== 'none') return animate(target);
   view = { key: space.key, ...target, ...prepare(space, target.middle) };
@@ -309,13 +394,35 @@ function refit() {
   else show();
 }
 
-// A click waits a moment, as it may be the first half of a double click
+// The maze is hidden while the frame is pressed
+let pressedAt = 0, secondsTimer = 0;
+
+function press({ button, timeStamp }) {
+  if (button !== 0) return;
+  pressedAt = timeStamp;
+  $('frame').classList.add('pressed');
+  tickSeconds();
+}
+
+function release() {
+  clearTimeout(secondsTimer);
+  $('frame').classList.remove('pressed');
+}
+
+function tickSeconds() {
+  clearTimeout(secondsTimer);
+  paintSmall();
+  secondsTimer = setTimeout(tickSeconds, 1000 - (Date.now() % 1000) + 5);
+}
+
+// A click waits a moment, as it may be the first half of a double click.
+// Holding longer than that only looks at the time and changes nothing.
 const DOUBLE_CLICK_MS = 250;
 let waiting = 0;
 
-function clickFrame({ detail }) {
+function clickFrame({ detail, timeStamp }) {
   clearTimeout(waiting);
-  if (detail === 1) waiting = setTimeout(() => choose('time', randomTime()), DOUBLE_CLICK_MS);
+  if (detail === 1 && timeStamp - pressedAt < DOUBLE_CLICK_MS) waiting = setTimeout(() => choose('time', randomTime()), DOUBLE_CLICK_MS);
 }
 
 function setFull(full) {
@@ -340,6 +447,7 @@ function tick() {
   setTimeout(tick, 60000 - (Date.now() % 60000) + 5);
 }
 
+watchBattery().catch(() => {});   // not allowed: keeps the example
 readUrl();
 buildSettings();
 syncSettings();
@@ -353,6 +461,9 @@ $('custom').addEventListener('input', event => {
 });
 $('custom').addEventListener('blur', syncSettings);
 $('again').addEventListener('click', show);
+$('frame').addEventListener('pointerdown', press);
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
 $('frame').addEventListener('click', clickFrame);
 $('frame').addEventListener('dblclick', toggleFullscreen);
 document.addEventListener('fullscreenchange', () => setFull(Boolean(document.fullscreenElement)));
