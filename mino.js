@@ -21,6 +21,11 @@ const OPTIONS = {
     none: 'None', center: 'From center', scattered: 'Center + random', random: 'Random',
   },
   speed: { fast: 'Fast', brisk: 'Brisk', medium: 'Medium', relaxed: 'Relaxed', slow: 'Slow' },
+  // how the maze goes while it is pressed
+  press: {
+    none: 'None', blocks: 'Blocks', dust: 'Dust', shrink: 'Shrink',
+    contour: 'Contour', unwind: 'Unwind', sweep: 'Sweep',
+  },
 };
 
 const SECONDS = { fast: 1, brisk: 1.5, medium: 2.5, relaxed: 3.5, slow: 5 };
@@ -37,6 +42,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings = {
   frame: '400x300', size: 'xl', time: 'now',
   animation: calm ? 'none' : 'scattered', speed: 'slow',
+  press: calm ? 'none' : 'blocks',
 };
 
 const $ = id => document.getElementById(id);
@@ -187,10 +193,7 @@ const wallPath = (x, y, vertical) =>
 // What is on screen: the layout, every wall's direction, the middle pixel
 let view = null;
 
-// Size in pixels of the tiles that cover the maze: 1, 2 or 4 (a whole cell)
-const TILE = 2;
-
-// The walls and tiles that can be seen, and the fixed points, for a layout
+// The walls and pixels that can be seen, and the fixed points, for a layout
 function prepare(space, middle) {
   const { n, halfX, halfY } = space;
   const place = (x, y) => {
@@ -203,17 +206,16 @@ function prepare(space, middle) {
   };
 
   const walls = [], tiles = [];
+  for (let y = 0; y < 4 * n; y++)
+    for (let x = 0; x < 4 * n; x++) {
+      if (!visible(x + 0.5, y + 0.5)) continue;
+      const [u, v] = place(x + 0.5, y + 0.5);
+      tiles.push({ x, y, u: u / halfX, v: v / halfY, distance: Math.hypot(u, v), covered: false });
+    }
   let points = '';
   for (let b = 0; b < n; b++)
     for (let a = 0; a < n; a++) {
       const i = b * n + a, x = 4 * a, y = 4 * b;
-      for (let ty = y; ty < y + 4; ty += TILE)
-        for (let tx = x; tx < x + 4; tx += TILE) {
-          const center = [tx + TILE / 2, ty + TILE / 2];
-          if (!visible(...center)) continue;
-          const [u, v] = place(...center);
-          tiles.push({ x: tx, y: ty, u: u / halfX, v: v / halfY, covered: false });
-        }
       for (const [px, py] of [[x, y], [x + 2, y + 2]])
         if (visible(px, py)) points += pointPath(px, py);
       for (const [id, px, py] of [[i, x + 4, y + 2], [n * n + i, x + 2, y + 4]]) {
@@ -353,24 +355,113 @@ function animate(target) {
 }
 
 // ---- Cover ----
-// Hides the maze in black, one tile after the other: from the sides to the
-// center, and back again from the center.
+// Hides the maze in black, pixel by pixel, and shows it again in the opposite
+// order. A variant gives every pixel a number: the highest are hidden first.
 
 const COVER_MS = 250, UNCOVER_MS = 100;
-const COVER_RANDOM = 0.45;   // how ragged the edge is, from 0 to 1
+const BLOCK = 2;             // pixels
+const BLOCK_RANDOM = 0.45;   // how ragged the edge is, from 0 to 1
+
+const ORDER = {
+  none: () => () => 0,
+
+  // small blocks, roughly from the sides to the center
+  blocks: () => {
+    const random = new Map();
+    return ({ x, y, u, v }) => {
+      const key = `${Math.floor(x / BLOCK)} ${Math.floor(y / BLOCK)}`;
+      if (!random.has(key))
+        random.set(key, (1 - BLOCK_RANDOM) * fromCenter({ u, v }) + BLOCK_RANDOM * Math.random());
+      return random.get(key);
+    };
+  },
+
+  dust: () => () => Math.random(),
+
+  // the lines get shorter towards the center
+  shrink: () => ({ distance }) => distance,
+
+  // the same towards the digits
+  contour: () => ({ x, y }) => Math.min(...clock.lines.map(([left, top, width, height]) =>
+    Math.hypot(Math.max(left - x, 0, x - left - width + 1), Math.max(top - y, 0, y - top - height + 1)))),
+
+  // the lines are pulled in along their own way to the digits
+  unwind: () => {
+    const lengths = pathLengths(), side = 4 * view.n;
+    // some ways are very long: ranks let the same number of pixels go at any time
+    const seen = view.tiles.map(({ x, y }) => lengths.get(y * side + x)).filter(Number.isFinite);
+    const rank = new Map(seen.sort((a, b) => a - b).map((length, i) => [length, i]));
+    const rankAt = (x, y) => rank.get(lengths.get(y * side + x)) ?? 0;
+    // black pixels go with the white ones next to them
+    return ({ x, y }) => rankAt(x, y) ||
+      Math.max(rankAt(x - 1, y), rankAt(x + 1, y), rankAt(x, y - 1), rankAt(x, y + 1));
+  },
+
+  // along the time, from its start to its end
+  sweep: () => ({ x }) => -x,
+};
+
+// How far each white pixel is from the digits if you follow the white path.
+// Each digit has a closed ring around it, so this starts at the lines next to
+// the rings.
+const NEXT = 3;   // pixels from a digit to those lines
+
+function pathLengths() {
+  const { n, directions } = view, side = 4 * n;
+  const black = new Uint8Array(side * side);
+  const fill = (x, y) => { if (x < side && y < side) black[y * side + x] = 1; };
+  for (let i = 0; i < n * n; i++) {
+    const x = 4 * (i % n), y = 4 * Math.floor(i / n);
+    fill(x, y);
+    fill(x + 2, y + 2);
+    for (const [id, wx, wy] of [[i, x + 4, y + 2], [n * n + i, x + 2, y + 4]]) {
+      const vertical = Math.round(directions[id]) % 2;
+      for (const k of [-1, 0, 1]) vertical ? fill(wx, wy + k) : fill(wx + k, wy);
+    }
+  }
+
+  const lengths = new Map(), queue = [];
+  const visit = (x, y, length) => {
+    const i = y * side + x;
+    if (x < 0 || y < 0 || x >= side || y >= side || black[i] || lengths.has(i)) return;
+    lengths.set(i, length);
+    queue.push([x, y, length]);
+  };
+  for (const [left, top, width, height] of clock.lines)
+    for (let y = top - NEXT; y < top + height + NEXT; y++)
+      for (let x = left - NEXT; x < left + width + NEXT; x++) visit(x, y, 0);
+  for (const [x, y, length] of queue)
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) visit(x + dx, y + dy, length + 1);
+  return lengths;
+}
 
 let covering = 0;
 
-const paintCover = () => $('cover').setAttribute('d', view.tiles
-  .filter(tile => tile.covered).map(({ x, y }) => rectPath([x, y, TILE, TILE])).join(''));
+// neighbours in a row become one piece
+function paintCover() {
+  let d = '', start = null, last = null;
+  const end = () => { if (start) d += rectPath([start.x, start.y, last.x - start.x + 1, 1]); };
+  for (const tile of view.tiles) {
+    if (!tile.covered) continue;
+    if (!start || tile.y !== last.y || tile.x !== last.x + 1) { end(); start = tile; }
+    last = tile;
+  }
+  end();
+  $('cover').setAttribute('d', d);
+}
 
 function cover(on) {
   cancelAnimationFrame(covering);
   const { classList } = $('frame'), { tiles } = view;
-  const duration = calm ? 0 : on ? COVER_MS : UNCOVER_MS;
+  const duration = settings.press === 'none' ? 0 : on ? COVER_MS : UNCOVER_MS;
+
+  const order = ORDER[settings.press]();
+  for (const tile of tiles) tile.order = order(tile);
+  const lowest = tiles.reduce((least, tile) => Math.min(least, tile.order), Infinity);
+  const range = tiles.reduce((most, tile) => Math.max(most, tile.order), -Infinity) - lowest || 1;
   for (const tile of tiles) {
-    const order = (1 - COVER_RANDOM) * fromCenter(tile) + COVER_RANDOM * Math.random();
-    tile.turn = on ? 1 - order : order;
+    const place = (tile.order - lowest) / range;
+    tile.turn = on ? 1 - place : place;
   }
   if (on) classList.add('pressed');
 
@@ -396,7 +487,7 @@ function show() {
   if (view?.key === space.key && settings.animation !== 'none') return animate(target);
   cancelAnimationFrame(covering);
   $('frame').classList.remove('pressed');
-  view = { key: space.key, ...target, ...prepare(space, target.middle) };
+  view = { key: space.key, n: space.n, ...target, ...prepare(space, target.middle) };
   resize(space);
   paint();
   paintCover();
@@ -423,7 +514,8 @@ function choose(name, value) {
   settings[name] = value;
   syncSettings();
   writeUrl();
-  show();
+  if (name === 'press') preview();
+  else show();
 }
 
 function syncSettings() {
@@ -444,10 +536,11 @@ function refit() {
 }
 
 // The maze is hidden while the frame is pressed
-let pressed = false, secondsTimer = 0;
+const PREVIEW_MS = 900;
+let pressed = false, secondsTimer = 0, previewing = 0;
 
-function press({ button }) {
-  if (button !== 0) return;
+function press() {
+  clearTimeout(previewing);
   pressed = true;
   tickSeconds();
   cover(true);
@@ -455,9 +548,16 @@ function press({ button }) {
 
 function release() {
   if (!pressed) return;
+  clearTimeout(previewing);
   pressed = false;
   clearTimeout(secondsTimer);
   cover(false);
+}
+
+// Presses by itself for a moment, to show a variant
+function preview() {
+  press();
+  previewing = setTimeout(release, PREVIEW_MS);
 }
 
 function tickSeconds() {
@@ -502,7 +602,7 @@ $('custom').addEventListener('input', event => {
 });
 $('custom').addEventListener('blur', syncSettings);
 $('again').addEventListener('click', show);
-$('frame').addEventListener('pointerdown', press);
+$('frame').addEventListener('pointerdown', ({ button }) => { if (button === 0) press(); });
 addEventListener('pointerup', release);
 addEventListener('pointercancel', release);
 $('frame').addEventListener('dblclick', toggleFullscreen);
